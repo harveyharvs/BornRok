@@ -3,11 +3,11 @@ name: Build Android APK
 on:
   workflow_dispatch:
     inputs:
-      server_address: "51.79.132.241"
+      server_address:
         description: "Your server IP or domain (blank = keep the BornRok servers)"
         required: false
         default: ""
-      server_port: "22"
+      server_port:
         description: "Login server port"
         required: false
         default: "6900"
