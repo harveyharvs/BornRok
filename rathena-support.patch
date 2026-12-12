@@ -1,8 +1,13 @@
 diff --git a/src/game/LoginScene.cpp b/src/game/LoginScene.cpp
-index 4090beb..79aecd9 100644
+index 4090beb..dcde422 100644
 --- a/src/game/LoginScene.cpp
 +++ b/src/game/LoginScene.cpp
-@@ -157,7 +157,7 @@ void LoginScene::pumpReplies(Application& app) {
+@@ -1,3 +1,4 @@
++#include <cstdio>
+ #include "game/OnlineMark.hpp"
+ #include "game/LoginScene.hpp"
+ 
+@@ -157,7 +158,7 @@ void LoginScene::pumpReplies(Application& app) {
      auto& rx = conn_.rx();
      while (rx.size() >= 2) {
          const u16 id = net::peekId(rx);
@@ -11,7 +16,7 @@ index 4090beb..79aecd9 100644
              net::AcceptLogin a;
              const usize c = net::decodeAcceptLogin(rx.data(), rx.size(), a);
              if (c == 0) break;
-@@ -165,7 +165,7 @@ void LoginScene::pumpReplies(Application& app) {
+@@ -165,7 +166,7 @@ void LoginScene::pumpReplies(Application& app) {
              onAccept(app, a);
              return;
          }
@@ -20,6 +25,26 @@ index 4090beb..79aecd9 100644
              u8 code = 0;
              std::string ban;
              const usize c = net::decodeRefuseLogin(rx.data(), rx.size(), code, ban);
+@@ -187,7 +188,18 @@ void LoginScene::pumpReplies(Application& app) {
+             conn_.disconnect();
+             return;
+         }
+-        log::warn("login: unexpected packet 0x{:04x}", id);
++        {
++            // Diagnostic: dump the first bytes of the unrecognised reply so a server/client packet
++            // mismatch can be identified from the log alone.
++            std::string hex;
++            const usize dump = rx.size() < 48 ? rx.size() : 48;
++            char b[4];
++            for (usize i = 0; i < dump; ++i) {
++                std::snprintf(b, sizeof(b), "%02x ", static_cast<unsigned>(rx[i]));
++                hex += b;
++            }
++            log::warn("login: unexpected packet 0x{:04x}, {} byte(s) buffered: {}", id, rx.size(), hex);
++        }
+         conn_.disconnect();
+         phase_ = Phase::Failed;
+         status_ = tr("st.unexpected");
 diff --git a/src/net/Protocol.cpp b/src/net/Protocol.cpp
 index 436dc65..0922190 100644
 --- a/src/net/Protocol.cpp
