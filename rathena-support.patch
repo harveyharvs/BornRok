@@ -1,0 +1,122 @@
+diff --git a/src/game/LoginScene.cpp b/src/game/LoginScene.cpp
+index 4090beb..79aecd9 100644
+--- a/src/game/LoginScene.cpp
++++ b/src/game/LoginScene.cpp
+@@ -157,7 +157,7 @@ void LoginScene::pumpReplies(Application& app) {
+     auto& rx = conn_.rx();
+     while (rx.size() >= 2) {
+         const u16 id = net::peekId(rx);
+-        if (id == net::PKT_AC_ACCEPT_LOGIN) {
++        if (id == net::PKT_AC_ACCEPT_LOGIN || id == net::PKT_AC_ACCEPT_LOGIN2) {
+             net::AcceptLogin a;
+             const usize c = net::decodeAcceptLogin(rx.data(), rx.size(), a);
+             if (c == 0) break;
+@@ -165,7 +165,7 @@ void LoginScene::pumpReplies(Application& app) {
+             onAccept(app, a);
+             return;
+         }
+-        if (id == net::PKT_AC_REFUSE_LOGIN) {
++        if (id == net::PKT_AC_REFUSE_LOGIN || id == net::PKT_AC_REFUSE_LOGIN2) {
+             u8 code = 0;
+             std::string ban;
+             const usize c = net::decodeRefuseLogin(rx.data(), rx.size(), code, ban);
+diff --git a/src/net/Protocol.cpp b/src/net/Protocol.cpp
+index 436dc65..0922190 100644
+--- a/src/net/Protocol.cpp
++++ b/src/net/Protocol.cpp
+@@ -1643,9 +1643,16 @@ usize decodeAcceptLogin(const u8* p, usize n, AcceptLogin& out) {
+     if (n < 4) return 0;
+     const usize len = static_cast<usize>(p[2] | (p[3] << 8));
+     if (len < 47 || n < len) return 0;
++    const u16 id = static_cast<u16>(p[0] | (p[1] << 8));
++    // 0x0069 (old): 32-byte server entries start at 47.
++    // 0x0ac4 (rAthena PACKETVER>=20170315): web-auth token after sex, then 160-byte entries
++    // (ip4 port2 name20 users2 type2 new2 + 128 unknown). The token length is whatever is left
++    // over after whole entries, so it needs no hard-coded constant.
++    const bool wide = (id == PKT_AC_ACCEPT_LOGIN2);
++    const usize entry = wide ? 160 : 32;
++    const usize tokenLen = wide ? ((len - 47) % entry) : 0;
++    const usize first = 47 + tokenLen;
+ 
+-    // login.c: id@0, len@2, login_id1@4, account_id@8, login_id2@12, (unused ip)@16,
+-    // (unused 24B name)@20, sex@46; the char-server list starts at offset 47.
+     auto rd32 = [p](usize o) {
+         return static_cast<u32>(p[o] | (p[o + 1] << 8) | (p[o + 2] << 16) | (p[o + 3] << 24));
+     };
+@@ -1655,9 +1662,9 @@ usize decodeAcceptLogin(const u8* p, usize n, AcceptLogin& out) {
+     out.sex = p[46];
+ 
+     out.servers.clear();
+-    const usize count = (len - 47) / 32;
++    const usize count = (len - first) / entry;
+     for (usize i = 0; i < count; ++i) {
+-        const usize base = 47 + i * 32;
++        const usize base = first + i * entry;
+         CharServer s;
+         s.ip = ipToString(p + base + 0);
+         s.port = static_cast<u16>(p[base + 4] | (p[base + 5] << 8));
+@@ -1672,6 +1679,15 @@ usize decodeAcceptLogin(const u8* p, usize n, AcceptLogin& out) {
+ }
+ 
+ usize decodeRefuseLogin(const u8* p, usize n, u8& code, std::string& banDate) {
++    if (n < 2) return 0;
++    const u16 id = static_cast<u16>(p[0] | (p[1] << 8));
++    if (id == PKT_AC_REFUSE_LOGIN2) {  // 0x083e: id.W error.L unblock_time.20B (26 bytes)
++        if (n < 26) return 0;
++        code = p[2];
++        ByteReader r(p + 6, 20);
++        banDate = r.read_cstring(20);
++        return 26;
++    }
+     if (n < 23) return 0;  // 0x6a is a fixed 23-byte packet
+     code = p[2];
+     ByteReader r(p + 3, 20);
+diff --git a/src/net/Protocol.hpp b/src/net/Protocol.hpp
+index 58b1f38..0ebe5a3 100644
+--- a/src/net/Protocol.hpp
++++ b/src/net/Protocol.hpp
+@@ -31,6 +31,8 @@ enum : u16 {
+     PKT_HC_DELETE_REFUSE  = 0x0070,  // C->C  deletion refused (+ reason byte)
+     PKT_AC_ACCEPT_LOGIN   = 0x0069,  // L->C  accepted: auth ids + char-server list
+     PKT_AC_REFUSE_LOGIN   = 0x006a,  // L->C  refused: error code (+ ban date)
++    PKT_AC_ACCEPT_LOGIN2  = 0x0ac4,  // L->C  rAthena PACKETVER>=20170315: 160-byte char-server entries
++    PKT_AC_REFUSE_LOGIN2  = 0x083e,  // L->C  rAthena PACKETVER>=20120000: 32-bit error code
+     PKT_HC_ACCEPT_ENTER   = 0x006b,  // C->C  character list
+     PKT_HC_REFUSE_ENTER   = 0x006c,  // C->C  char-server connect refused
+     PKT_HC_ACCEPT_MAKECHAR = 0x006d,  // C->C  new character created (one char record)
+diff --git a/tests/test_protocol.cpp b/tests/test_protocol.cpp
+index f8020a1..a9edc4e 100644
+--- a/tests/test_protocol.cpp
++++ b/tests/test_protocol.cpp
+@@ -52,6 +52,31 @@ TEST_CASE(protocol_accept_login) {
+     CHECK_EQ(a.servers[0].users, 42);
+ }
+ 
++// AC_ACCEPT_LOGIN (0xac4, rAthena PACKETVER>=20170315): 17-byte web token, 160-byte entries.
++TEST_CASE(protocol_accept_login_ac4) {
++    const u16 len = 47 + 17 + 160;
++    B b(len, 0);
++    at16(b, 0, 0x0ac4);
++    at16(b, 2, len);
++    at32(b, 4, 0x11111111);
++    at32(b, 8, 2000000);
++    at32(b, 12, 0x22222222);
++    b[46] = 0;
++    const usize e = 47 + 17;
++    b[e] = 10; b[e + 1] = 0; b[e + 2] = 0; b[e + 3] = 5;
++    at16(b, e + 4, 6121);
++    atStr(b, e + 6, "rA-char", 20);
++    at16(b, e + 26, 7);
++    net::AcceptLogin a;
++    CHECK_EQ(net::decodeAcceptLogin(b.data(), b.size(), a), len);
++    CHECK_EQ(a.accountId, 2000000u);
++    CHECK_EQ(a.servers.size(), 1u);
++    CHECK(a.servers[0].ip == "10.0.0.5");
++    CHECK_EQ(a.servers[0].port, 6121);
++    CHECK(a.servers[0].name == "rA-char");
++    CHECK_EQ(a.servers[0].users, 7);
++}
++
+ TEST_CASE(protocol_accept_login_incomplete) {
+     B b = {0x69, 0x00, 0x4f, 0x00};  // claims len 0x4f but only 4 bytes present
+     net::AcceptLogin a;
