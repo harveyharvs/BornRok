@@ -58,6 +58,15 @@ jobs:
           test -n "$SHADERC"
           echo "HOST_SHADERC=$SHADERC" >> "$GITHUB_ENV"
 
+      - name: Apply rAthena compatibility patch (if present)
+        run: |
+          if [ -f rathena-support.patch ]; then
+            git apply --whitespace=nowarn rathena-support.patch
+            echo "patch applied"
+          else
+            echo "no patch file found, building stock BornRok"
+          fi
+
       - name: Point the app at your server
         env:
           SERVER_ADDRESS: ${{ inputs.server_address }}
