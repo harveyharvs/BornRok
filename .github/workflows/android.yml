@@ -98,6 +98,15 @@ jobs:
               p.write_text(s, encoding="utf-8")
           PY
 
+      - name: Match SDL Java files to the SDL version vcpkg builds
+        run: |
+          VER="$(python3 -c "import json,os;d=json.load(open(os.environ['VCPKG_ROOT']+'/ports/sdl3/vcpkg.json'));print(d.get('version') or d.get('version-semver'))")"
+          echo "vcpkg SDL3 version: $VER"
+          git clone --depth 1 --branch "release-$VER" https://github.com/libsdl-org/SDL.git "$RUNNER_TEMP/sdl-src"
+          JAVA_DIR="$RUNNER_TEMP/sdl-src/android-project/app/src/main/java"
+          test -f "$JAVA_DIR/org/libsdl/app/SDLActivity.java"
+          echo "SDL3_ANDROID_JAVA=$JAVA_DIR" >> "$GITHUB_ENV"
+
       - name: Build APK (phones only, arm64)
         working-directory: android
         run: |
